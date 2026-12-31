@@ -776,13 +776,14 @@ html[data-theme=dark] .sheet-box{background:rgba(32,32,36,.97);border-color:rgba
       <details class="src-block" id="srcBlock">
       <summary>数据源 · GitHub 仓库</summary>
       <div class="hint">
-        填写存放日记的 GitHub 仓库。站点会自动读取 <code>日记目录</code> 下的所有 <code>.md</code> 文件，文件名用 <code>2026-12-30.md</code> 或 <code>2026-12-30-标题.md</code>。
+        填写存放日记的 GitHub 仓库。站点会自动读取 <code>日记目录</code> 下的所有 <code>.md</code> 文件，文件名用 <code>2026-12-30.md</code> 或 <code>2026-12-30-标题.md</code>。<br>
+        <b>目录可以留空</b>，留空就直接读仓库根目录；如果仓库里没建 <code>diary</code> 文件夹，站点会自动改用根目录。<br>
         仓库公开时无需任何密钥。<br>
         <span id="autoHint"></span>
       </div>
       <div class="field"><label>GitHub 用户名</label><input id="fOwner" placeholder="例如 caiyi"></div>
       <div class="field"><label>仓库名</label><input id="fRepo" placeholder="例如 diary"></div>
-      <div class="field"><label>日记目录</label><input id="fDir" placeholder="diary"></div>
+      <div class="field"><label>日记目录</label><input id="fDir" placeholder="wufazhiyu，留空 = 仓库根目录"></div>
       <div class="field"><label>分支</label><input id="fBranch" placeholder="main"></div>
       <div class="look-sep"></div>
       <div class="field"><label>写入令牌 · Personal access token</label><input id="fToken" type="password" placeholder="github_pat_… 或 ghp_…，留空则只能读" autocomplete="off"></div>
@@ -812,6 +813,7 @@ html[data-theme=dark] .sheet-box{background:rgba(32,32,36,.97);border-color:rgba
   };
 
   var CFG_KEY = 'diary.cfg.v1';
+  var DEFAULT_DIR = 'wufazhiyu';
   var LIST_TTL = 5 * 60 * 1000;
 
   /* ---------- 配置 ---------- */
@@ -822,12 +824,17 @@ html[data-theme=dark] .sheet-box{background:rgba(32,32,36,.97);border-color:rgba
     if (m) {
       var owner = m[1];
       var repo = seg.length ? seg[0] : (owner + '.github.io');
-      return { owner: owner, repo: repo, dir: 'diary', branch: 'main', auto: true };
+      return { owner: owner, repo: repo, dir: DEFAULT_DIR, branch: 'main', auto: true, v: 2 };
     }
     return null;
   }
 
   var saved = LS.get(CFG_KEY, null);
+  if (saved && saved.owner && saved.v !== 2) {
+    saved.dir = DEFAULT_DIR;
+    saved.v = 2;
+    LS.set(CFG_KEY, saved);
+  }
   var CFG = (saved && saved.owner) ? saved : autoConfig();
   var TOKEN = LS.get('diary.token', '') || '';
 
@@ -907,15 +914,22 @@ html[data-theme=dark] .sheet-box{background:rgba(32,32,36,.97);border-color:rgba
   ];
 
   /* ---------- 数据加载 ---------- */
+  function dirPath(c) {
+    return (c.dir || '').split('/').filter(Boolean).map(encodeURIComponent).join('/');
+  }
   function apiUrl(c) {
-    var dir = c.dir.split('/').map(encodeURIComponent).join('/');
+    var dir = dirPath(c);
     return 'https://api.github.com/repos/' + encodeURIComponent(c.owner) + '/' + encodeURIComponent(c.repo) +
-           '/contents/' + dir + '?ref=' + encodeURIComponent(c.branch) + '&t=' + Date.now();
+           '/contents/' + (dir ? dir : '') + '?ref=' + encodeURIComponent(c.branch) + '&t=' + Date.now();
   }
   function rawUrl(c, name) {
-    var dir = c.dir.split('/').map(encodeURIComponent).join('/');
+    var dir = dirPath(c);
     return 'https://raw.githubusercontent.com/' + encodeURIComponent(c.owner) + '/' + encodeURIComponent(c.repo) +
-           '/' + encodeURIComponent(c.branch) + '/' + dir + '/' + encodeURIComponent(name);
+           '/' + encodeURIComponent(c.branch) + '/' + (dir ? dir + '/' : '') + encodeURIComponent(name);
+  }
+  function contentPath(c, name) {
+    var dir = dirPath(c);
+    return (dir ? dir + '/' : '') + name;
   }
 
   function loadDemo() {
@@ -974,22 +988,48 @@ html[data-theme=dark] .sheet-box{background:rgba(32,32,36,.97);border-color:rgba
 
     if (useCache) { go(cached.files); return; }
 
-    fetch(apiUrl(cfg), { headers: { Accept: 'application/vnd.github+json' } })
-      .then(function (r) {
-        if (r.status === 404) throw new Error('仓库或目录不存在');
-        if (r.status === 403) throw new Error('请求过于频繁，稍后再试');
-        if (!r.ok) throw new Error('读取失败 ' + r.status);
-        return r.json();
+    var isRootDir = !cfg.dir;
+    var notice = '';
+
+    var doFetch = function (c) {
+      return fetch(apiUrl(c), { headers: { Accept: 'application/vnd.github+json' } })
+        .then(function (r) {
+          if (r.status === 404) { var e = new Error('仓库或目录不存在'); e.status = 404; throw e; }
+          if (r.status === 403) { var e2 = new Error('请求过于频繁，稍后再试'); e2.status = 403; throw e2; }
+          if (!r.ok) { var e3 = new Error('读取失败 ' + r.status); e3.status = r.status; throw e3; }
+          return r.json();
+        });
+    };
+
+    doFetch(cfg)
+      .catch(function (err) {
+        if (err.status === 404 && cfg.dir) {
+          return doFetch(Object.assign({}, cfg, { dir: '' })).then(function (arr) {
+            CFG.dir = '';
+            var s = LS.get(CFG_KEY, null);
+            if (s && s.owner) { s.dir = ''; LS.set(CFG_KEY, s); }
+            isRootDir = true;
+            notice = '没找到 ' + cfg.dir + ' 目录，已改用仓库根目录';
+            return arr;
+          });
+        }
+        throw err;
       })
       .then(function (arr) {
-        if (!Array.isArray(arr)) throw new Error('目录格式异常');
-        var files = arr.filter(function (f) { return f.type === 'file' && /\.md$/i.test(f.name); });
+        if (!Array.isArray(arr)) throw new Error('这不是一个文件夹');
+        var files = arr.filter(function (f) {
+          if (f.type !== 'file' || !/\.md$/i.test(f.name)) return false;
+          if (isRootDir && /^(readme|index)\.md$/i.test(f.name)) return false;
+          return true;
+        });
+        if (notice) setStatus(notice, 'on');
         go(files);
       })
       .catch(function (err) {
         state.loading = false;
         setStatus(err.message || '读取失败', 'err');
         $('#footState').textContent = '异常';
+        renderSidebar();
         renderError(err.message || '读取失败');
       });
   }
@@ -1031,9 +1071,10 @@ html[data-theme=dark] .sheet-box{background:rgba(32,32,36,.97);border-color:rgba
     return arr;
   }
   function folderLabel() {
-    if (state.folder === 'all') return CFG ? CFG.dir : '日记';
+    var fallback = (CFG && CFG.dir) ? CFG.dir : '根目录';
+    if (state.folder === 'all') return fallback;
     var f = folderList().filter(function (x) { return x.id === state.folder; })[0];
-    return f ? f.label : (CFG ? CFG.dir : '日记');
+    return f ? f.label : fallback;
   }
   function ensureFolder() {
     var ids = folderList().map(function (f) { return f.id; });
@@ -1206,9 +1247,10 @@ html[data-theme=dark] .sheet-box{background:rgba(32,32,36,.97);border-color:rgba
   }
 
   function renderEmptyRepo() {
+    var where = (CFG && CFG.dir) ? CFG.dir + ' 目录' : '仓库根目录';
     paper.innerHTML = '<div class="center-state">' + illus() +
-      '<h3>仓库里还没有日记</h3><p>在 ' + esc(CFG ? CFG.dir : 'diary') +
-      ' 目录新建一个 <b>2026-12-30.md</b>，刷新即可看到。</p>' +
+      '<h3>仓库里还没有日记</h3><p>在 ' + esc(where) +
+      ' 新建一个 <b>2026-12-30.md</b>，回来点一下同步就能看到。</p>' +
       '<button class="btn-primary" id="stSync">重新同步</button></div>';
     bind('#stSync', function () { loadReal(true); });
   }
@@ -1416,7 +1458,7 @@ html[data-theme=dark] .sheet-box{background:rgba(32,32,36,.97);border-color:rgba
     $('#sheet').hidden = false;
     syncLookUI();
     if (!CFG) $('#srcBlock').open = true;
-    var c = (saved && saved.owner) ? saved : (CFG || { owner: '', repo: '', dir: 'diary', branch: 'main' });
+    var c = CFG || { owner: '', repo: '', dir: '', branch: 'main' };
     $('#fOwner').value = c.owner || '';
     $('#fRepo').value = c.repo || '';
     $('#fDir').value = c.dir || 'diary';
@@ -1433,8 +1475,9 @@ html[data-theme=dark] .sheet-box{background:rgba(32,32,36,.97);border-color:rgba
     var c = {
       owner: $('#fOwner').value.trim(),
       repo: $('#fRepo').value.trim(),
-      dir: ($('#fDir').value.trim() || 'diary').replace(/^\/|\/$/g, ''),
-      branch: $('#fBranch').value.trim() || 'main'
+      dir: $('#fDir').value.trim().replace(/^\/+|\/+$/g, ''),
+      branch: $('#fBranch').value.trim() || 'main',
+      v: 2
     };
     if (!c.owner || !c.repo) { alert('用户名和仓库名都要填'); return; }
     var tk = $('#fToken') ? $('#fToken').value.trim() : '';
@@ -1547,7 +1590,7 @@ html[data-theme=dark] .sheet-box{background:rgba(32,32,36,.97);border-color:rgba
     win.dataset.view = 'reader';
     $('#editor').hidden = false;
     $('#edMode').textContent = item ? '编辑' : '新建';
-    $('#edDir').textContent = CFG.dir + '/';
+    $('#edDir').textContent = CFG.dir ? CFG.dir + '/' : '';
     $('#edName').value = item ? item.name : todayStr() + '.md';
     $('#edName').readOnly = !!item;
 
@@ -1594,7 +1637,7 @@ html[data-theme=dark] .sheet-box{background:rgba(32,32,36,.97);border-color:rgba
     var text = $('#edText').value;
     if (!text.trim()) { edTip('内容还是空的', true); return; }
 
-    var path = CFG.dir + '/' + name;
+    var path = contentPath(CFG, name);
     edBusy = true;
     $('#edSave').classList.add('busy');
     $('#edSave').textContent = '提交中…';
